@@ -2,18 +2,19 @@
 
 Faire revivre les caméras USB **Cynove USBCAM MIC 2M** (`MICV3-9131`, USB `17db:9195`) sur un ordinateur actuel, sans le vieux driver Linux d'origine.
 
-*English: a small Python viewer for Cynove USBCAM MIC 2M cameras (MT9D131 sensor, USB `17db:9195`). These cameras look like webcams but are not UVC compliant, so no OS supports them out of the box. This program talks to them directly through libusb and shows the live picture in your browser.*
+*English: a minimal Python driver for Cynove USBCAM MIC 2M cameras (MT9D131 sensor, USB `17db:9195`). They look like webcams but are not UVC compliant, so no OS supports them out of the box. `cynove.py` talks to them directly through libusb; `visionneuse.py` is a small example that shows the live picture in your browser.*
 
 Ces caméras équipaient notamment des appareils de prise de mesures pour opticiens. Elles se déclarent comme des webcams, mais ne respectent pas le standard UVC : Windows, macOS et Linux les détectent sans pouvoir afficher d'image.
 
-## Fonctions
+## Contenu
 
-- Image en direct dans le navigateur, en local uniquement (`127.0.0.1`)
-- Trois tailles : 800 × 600 (environ 11 images/s), 1280 × 960 et 1600 × 1200 (environ 5 images/s)
-- Enregistrement de photos en PNG
-- Réglages : luminosité automatique, temps de pose manuel, saturation, contraste, gamma, miroir
-- Anti-scintillement 50 / 60 Hz, contre les stries dues à l'éclairage
-- Reprise automatique si le flux USB se coupe ou si la caméra est débranchée puis rebranchée
+| Fichier | Rôle |
+|---|---|
+| `cynove.py` | le driver : ouvrir la caméra, recevoir les images, régler l'exposition |
+| `visionneuse.py` | un exemple : l'image en direct dans le navigateur, avec un bouton photo |
+| `docs/PROTOCOLE.md` | comment la caméra communique |
+
+Trois tailles : 800 × 600 (environ 11 images/s), 1280 × 960 et 1600 × 1200 (environ 5 images/s). Si le flux se coupe ou si la caméra est débranchée puis rebranchée, l'image reprend toute seule.
 
 ## État des tests
 
@@ -23,7 +24,7 @@ Ces caméras équipaient notamment des appareils de prise de mesures pour optici
 | Linux Mint 27 | oui | lancé avec `sudo` |
 | macOS | pas encore testé | |
 
-Seule la taille 800 × 600 a été essayée sur une vraie caméra. Les deux autres, et les réglages d'image, n'ont été vérifiés qu'avec une caméra simulée. Vos retours sont bienvenus.
+Essais faits en 800 × 600. Les deux grandes tailles n'ont été vérifiées qu'avec une caméra simulée. Vos retours sont bienvenus.
 
 ## Installation
 
@@ -39,13 +40,13 @@ Il faut Python 3.8 ou plus récent.
 
 ```
 python -m pip install -r requirements.txt
-python camera_cynove.py
+python visionneuse.py
 ```
 
 ### Linux
 
 ```
-sudo python3 camera_cynove.py
+sudo python3 visionneuse.py
 ```
 
 `libusb-1.0` est déjà présente sur la plupart des distributions.
@@ -54,20 +55,50 @@ sudo python3 camera_cynove.py
 
 ```
 python3 -m pip install -r requirements.txt
-python3 camera_cynove.py
+python3 visionneuse.py
 ```
 
 ## Utilisation
 
+### Voir l'image
+
 ```
-python camera_cynove.py [800|1280|1600]
+python visionneuse.py [800|1280|1600]
 ```
 
-La page s'ouvre sur <http://127.0.0.1:8765>. `Ctrl+C` arrête le programme. Un fichier `journal.txt` est créé à côté du programme : joignez-le si vous signalez un problème.
+La page s'ouvre sur <http://127.0.0.1:8765>, accessible seulement depuis cet ordinateur. `Ctrl+C` arrête le programme. Il crée un fichier `journal.txt` : joignez-le si vous signalez un problème.
+
+### Dans votre programme
+
+```python
+import cynove
+
+with cynove.Camera(800) as cam:
+    cam.regler("exposition", 80)
+    image = cam.lire()          # octets UYVY, 2 par pixel
+```
+
+Avec NumPy et OpenCV, pour obtenir une image couleur ordinaire :
+
+```python
+import cv2
+import numpy as np
+
+pixels = np.frombuffer(image, np.uint8).reshape(cam.hauteur, cam.largeur, 2)
+cv2.imwrite("photo.png", cv2.cvtColor(pixels, cv2.COLOR_YUV2BGR_UYVY))
+```
+
+| Réglage | Valeurs | Effet |
+|---|---|---|
+| `exposition` | 10 à 150 | luminosité visée par l'exposition automatique |
+| `pose` | 0 à 80 | temps de pose en ms, 0 = automatique |
+| `antistries` | 0, 50, 60 | évite les stries dues à l'éclairage (50 Hz en Europe) |
+
+Dans une pièce sombre, l'exposition automatique atteint vite son maximum : il faut alors plus de lumière.
 
 ## Limites
 
-- La caméra n'apparaît pas comme une webcam dans Zoom, Teams ou OBS.
+- Ce n'est pas un driver système : la caméra n'apparaît pas dans Zoom, Teams ou OBS.
 - Une seule caméra à la fois.
 - Le driver d'origine gère aussi les modèles `17db:9132` et `17db:ace2`, pas ce programme.
 
