@@ -177,6 +177,7 @@ class Camera:
         self.vivants, self.dernier = 0, 0.0
         self.message, self.fin = "Demarrage...", False
         self.ligne_ms, self.hz, self.etat, self.pret = None, 50, dict(NORMAL), False
+        self.bilan = 0
         self.demandes, self.brut = queue.Queue(), queue.Queue()
 
     def nom_err(self, r):
@@ -207,6 +208,9 @@ class Camera:
                 while not self.fin:
                     self.pomper(0.01)
                     self._une_demande()
+                    if self.bilan and time.monotonic() > self.bilan:
+                        self.bilan = 0
+                        self.bilan_exposition()
             except Erreur as e:
                 if str(e) != self.message:
                     log("Interruption : %s" % e)
@@ -374,7 +378,8 @@ class Camera:
 
     # --- Anti-scintillement (stries dues a l'eclairage 50/60 Hz) ---------
     # Variables du MT9D131 : identifiant du pilote et numero, taille en octets.
-    VARS = {"seq.mode": 0xA102, "seq.fd": 0xA12A, "ae.minIndex": 0xA20B,
+    VARS = {"seq.mode": 0xA102, "seq.fd": 0xA12A, "ae.minIndex": 0xA20D,
+            "ae.maxR12": 0x220B, "ae.saut": 0xA209, "ae.vitesse": 0xA20A,
             "ae.cible": 0xA206, "fd.mode": 0xA404, "fd.pas60": 0x2411, "fd.pas50": 0x2413}
 
     def var_lire(self, adr):
@@ -418,8 +423,10 @@ class Camera:
                     "fd.mode": 0xC0 if hz == 50 else 0x80, "ae.minIndex": 1,
                     "seq.fd": 1, "seq.mode": mode}
         else:
-            vals = {"fd.pas50": 188, "fd.pas60": 157, "fd.mode": 2, "ae.minIndex": 4,
+            vals = {"fd.pas50": 188, "fd.pas60": 157, "fd.mode": 2, "ae.minIndex": 0,
                     "seq.fd": 2, "seq.mode": mode}
+        # Exposition automatique plus rapide que d'origine (2 et 8)
+        vals.update({"ae.maxR12": 1200, "ae.saut": 1, "ae.vitesse": 32})
         ok = all([self.var_ecrire(n, v) for n, v in vals.items()])
         self.ecrire_simple(0xC6, 0xA103)  # seq.cmd = 6 : appliquer
         self.ecrire_simple(0xC8, 6)
@@ -445,6 +452,12 @@ class Camera:
         self.ecrire_simple(0x09, max(1, int(round(ms / self.ligne_ms))))
         self.ecrire_simple(0xF0, 1)
 
+    def bilan_exposition(self):
+        """Noter dans le journal ou en est l'exposition automatique."""
+        y, zone, gain, etat = [self.var_lire(a) for a in (0xA21B, 0xA21E, 0xA21F, 0xA21A)]
+        log("  exposition : voulu %d, mesure %d, zone %d, gain %d, etat 0x%02x, pose %.0f ms" % (
+            self.etat["cible"], y, zone, gain, etat & 0xFF, self.lire_pose() * self.ligne_ms))
+
     def lire_gamma(self):
         self.suite(GAMMA_A)
         return max(self.lire(0xC8), 0) & 0xFF
@@ -455,6 +468,7 @@ class Camera:
         self.ecrire_simple(0xF0, 1)
         if nom == "cible":
             self.var_ecrire("ae.cible", v)
+            self.bilan = time.monotonic() + 2.5
         elif nom == "manuel":
             if v and not self.etat["manuel"]:  # partir de la pose automatique
                 ms = self.lire_pose() * self.ligne_ms
@@ -490,7 +504,8 @@ class Camera:
 
     def reinitialiser(self):
         for nom in ("manuel", "cible", "contraste", "gamma", "saturation", "miroir"):
-            self.regler(nom, NORMAL[nom])
+            if self.etat[nom] != NORMAL[nom]:
+                self.regler(nom, NORMAL[nom])
 
     def demarrer(self):
         u = self.usb
