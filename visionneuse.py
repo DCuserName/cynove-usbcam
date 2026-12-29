@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Exemple : voir la camera Cynove dans le navigateur.
+"""Exemple : voir la caméra Cynove dans le navigateur.
 
     python visionneuse.py [800|1280|1600]
 
-La page s'ouvre sur http://127.0.0.1:8765. Ctrl+C pour arreter.
+La page s'ouvre sur http://127.0.0.1:8765. Ctrl+C pour arrêter.
 """
 import json
 import logging
@@ -22,7 +22,7 @@ PORT = 8765
 ICI = os.path.dirname(os.path.abspath(__file__))
 log = logging.getLogger("visionneuse")
 
-# Le navigateur convertit lui-meme les couleurs (UYVY vers RVB).
+# Le navigateur convertit lui-même les couleurs (UYVY vers RVB).
 PAGE = """<!doctype html><html lang=fr><meta charset=utf-8><title>Caméra Cynove</title>
 <style>body{margin:0;background:#16181d;color:#eee;font:16px system-ui;text-align:center}
 canvas{max-width:96vw;max-height:74vh;margin:12px auto;display:block;background:#000}
@@ -87,7 +87,7 @@ def serveur(cam):
             except (cynove.Erreur, KeyError, ValueError) as e:
                 self.repondre(503, str(e).encode("utf-8"), "text/plain; charset=utf-8")
             except ConnectionError:
-                pass  # page fermee
+                pass  # page fermée
     return ThreadingHTTPServer(("127.0.0.1", PORT), Pages)
 
 
@@ -106,13 +106,18 @@ def main():
         sys.exit("Erreur : %s" % e)
     threading.Thread(target=web.serve_forever, daemon=True).start()
     adresse = "http://127.0.0.1:%d" % PORT
-    log.info("Page : %s    (Ctrl+C pour arreter)", adresse)
+    log.info("Page : %s    (Ctrl+C pour arrêter)", adresse)
     if not (hasattr(os, "geteuid") and os.geteuid() == 0):
         webbrowser.open(adresse)
     try:
         while True:
             time.sleep(10)
-            log.info("%d images, %d incompletes, %d reprises", cam.numero, cam.nb["courtes"], cam.reprises)
+            try:
+                m = cam.mesures()
+            except cynove.Erreur:
+                continue  # la caméra redémarre
+            log.info("%d images, %d incomplètes, %d reprises | luminosité %d/255, pose %.0f ms, gain %d",
+                     cam.numero, cam.nb["courtes"], cam.reprises, m["luminosite"], m["pose_ms"], m["gain"])
     except KeyboardInterrupt:
         cam.fermer()
 

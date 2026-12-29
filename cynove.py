@@ -1,4 +1,4 @@
-"""Driver minimal pour la camera USB Cynove USBCAM MIC 2M (MICV3-9131, 17db:9195).
+"""Driver minimal pour la caméra USB Cynove USBCAM MIC 2M (MICV3-9131, 17db:9195).
 
     import cynove
 
@@ -6,10 +6,10 @@
         image = cam.lire()                # octets UYVY, 2 par pixel
         cam.regler("exposition", 80)
 
-Depend seulement de libusb (python -m pip install libusb-package).
+Dépend seulement de libusb (python -m pip install libusb-package).
 
-Les echanges USB reproduisent ceux du driver Linux GPL "ovcynove" 215 de Cynove
-(Jean-Philippe Francois, Damien Lebrun). Ce fichier est donc aussi sous GPL v2.
+Les échanges USB reproduisent ceux du driver Linux GPL "ovcynove" 215 de Cynove
+(Jean-Philippe François, Damien Lebrun). Ce fichier est donc aussi sous GPL v2.
 """
 import ctypes as C
 import ctypes.util
@@ -25,14 +25,14 @@ VID, PID = 0x17DB, 0x9195
 WINDOWS = sys.platform == "win32"
 log = logging.getLogger("cynove")
 
-# Reglages : (minimum, maximum, valeur de depart)
+# Réglages : (minimum, maximum, valeur de départ)
 REGLAGES = {
-    "exposition": (10, 150, 60),   # luminosite visee par l'exposition automatique
+    "exposition": (10, 150, 60),   # luminosité visée par l'exposition automatique
     "pose": (0, 80, 0),            # temps de pose en ms ; 0 = automatique
-    "antistries": (0, 60, 50),     # frequence du secteur : 50, 60, ou 0 pour rien
+    "antistries": (0, 60, 50),     # fréquence du secteur : 50, 60, ou 0 pour rien
 }
 
-# --- Sequences du driver d'origine : couples (wIndex, wValue) ---------------
+# --- Séquences du driver d'origine : couples (wIndex, wValue) ---------------
 PLL = [(0x00B5, 0xA345), (0x80C4, 0xE3A1), (0x14AF, 0x14C8)]
 MODES = {
     1600: [(0x008B, 0x7E7A), (0x2790, 0x5151), (0x06D8, 0x2550),
@@ -46,12 +46,12 @@ AB = [(0x005D, 0x53AD), (0x05A5, 0x3AC0), (0x0050, 0x94A1),
       (0xA174, 0xFBB1), (0x0095, 0x315F), (0xA1E9, 0x992B)]
 BA = [(0xA1EB, 0x902E), (0x0000, 0x32C9), (0xA1DF, 0x571D), (0x0014, 0x44E4)]
 GC = [(0xA101, 0xABC4), (0x0078, 0xF2B5)]
-# largeur : (hauteur, reglage USB, paquets vides consecutifs = fin d'image)
+# largeur : (hauteur, réglage USB, paquets vides consécutifs = fin d'image)
 TAILLES = {800: (600, 1, 4), 1280: (960, 2, 2), 1600: (1200, 1, 2)}
 
 
 class Erreur(Exception):
-    """Camera absente, debranchee, ou qui refuse une commande."""
+    """Caméra absente, débranchée, ou qui refuse une commande."""
 
 
 # --- libusb par ctypes ------------------------------------------------------
@@ -59,7 +59,7 @@ class IsoDesc(C.Structure):
     _fields_ = [("length", C.c_uint), ("actual_length", C.c_uint), ("status", C.c_int)]
 
 
-NPAQ, NTRANS = 64, 32  # 32 x 8 ms : un quart de seconde de reserve
+NPAQ, NTRANS = 64, 32  # 32 x 8 ms : un quart de seconde de réserve
 FUNC = C.WINFUNCTYPE if WINDOWS else C.CFUNCTYPE
 CB = FUNC(None, C.c_void_p)
 
@@ -116,11 +116,11 @@ def charger_libusb():
                  % ("py" if WINDOWS else "python3"))
 
 
-# --- Camera -----------------------------------------------------------------
+# --- Caméra -----------------------------------------------------------------
 class Camera:
-    """Ouvre la camera et la garde ouverte, meme si on la debranche un instant.
+    """Ouvre la caméra et la garde ouverte, même si on la débranche un instant.
 
-    Un seul fil d'execution (_vie) parle a l'USB. Les autres lui confient leurs
+    Un seul fil d'exécution (_vie) parle à l'USB. Les autres lui confient leurs
     demandes avec _demander().
     """
 
@@ -131,7 +131,7 @@ class Camera:
         self.hauteur, self.alt, self.vides_max = TAILLES[largeur]
         self.taille = self.largeur * self.hauteur * 2
         self.reglages = {nom: depart for nom, (_a, _b, depart) in REGLAGES.items()}
-        self.pret, self.message, self.fin = False, "demarrage", False
+        self.pret, self.message, self.fin = False, "démarrage", False
         self.numero, self.derniere, self.nouvelle = 0, None, threading.Condition()
         self.nb = dict(paquets=0, pleins=0, erreurs=0, courtes=0)
         self.reprises, self.ligne_ms, self.premiere = 0, None, 0
@@ -157,16 +157,16 @@ class Camera:
     def lire(self, apres=None, delai=5):
         """Attendre et renvoyer une nouvelle image (octets UYVY).
 
-        apres : numero de la derniere image deja vue (par defaut, la plus recente).
+        apres : numéro de la dernière image déjà vue (par défaut, la plus récente).
         """
         with self.nouvelle:
             vu = self.numero if apres is None else apres
             if not self.nouvelle.wait_for(lambda: self.numero != vu and self.derniere, delai):
-                raise Erreur(self.message or "aucune image recue")
+                raise Erreur(self.message or "aucune image reçue")
             return self.derniere
 
     def regler(self, nom, valeur):
-        """Changer un reglage de REGLAGES. Renvoie la valeur retenue."""
+        """Changer un réglage de REGLAGES. Renvoie la valeur retenue."""
         mini, maxi, _depart = REGLAGES[nom]
         valeur = min(max(int(valeur), mini), maxi)
         if nom == "antistries" and valeur not in (0, 50, 60):
@@ -175,8 +175,16 @@ class Camera:
         try:
             self._demander(self._regler, nom, valeur)
         except Erreur:
-            log.info("%s sera applique a la reprise", nom)
+            log.info("%s sera appliqué à la reprise", nom)
         return valeur
+
+    def mesures(self):
+        """Ce que voit l'exposition automatique : luminosité (0-255), pose, gain.
+
+        Une luminosité bien plus basse que le réglage "exposition" veut dire
+        que la scène est trop sombre pour la caméra.
+        """
+        return self._demander(self._mesures)
 
     def nom_err(self, r):
         return self.usb.libusb_error_name(r).decode()
@@ -202,7 +210,7 @@ class Camera:
                 self.demarrer()
                 self._appliquer()
                 self.pret, self.message = True, ""
-                log.info("Camera prete.")
+                log.info("Caméra prête.")
                 while not self.fin:
                     self.pomper(0.01)
                     self._une_demande()
@@ -232,26 +240,26 @@ class Camera:
 
     def _demander(self, fonction, *args):
         if not self.pret:
-            raise Erreur(self.message or "camera pas encore prete")
+            raise Erreur(self.message or "caméra pas encore prête")
         boite = queue.Queue()
         self.demandes.put((fonction, args, boite))
         try:
             res, err = boite.get(timeout=12)
         except queue.Empty:
-            raise Erreur("pas de reponse, la camera redemarre")
+            raise Erreur("pas de réponse, la caméra redémarre")
         if err:
             raise Erreur(err)
         return res
 
     def pomper(self, duree):
-        """Attendre sans jamais arreter la reception des images."""
+        """Attendre sans jamais arrêter la réception des images."""
         fin = time.monotonic() + duree
         while True:
             reste = max(0.0, fin - time.monotonic())
             tv = Timeval(0, int(min(reste, 0.05) * 1e6))
             r = self.usb.libusb_handle_events_timeout(self.ctx, C.byref(tv))
             if r < 0 and r != -10:
-                raise Erreur("evenements USB : " + self.nom_err(r))
+                raise Erreur("événements USB : " + self.nom_err(r))
             self.verifier()
             if time.monotonic() >= fin:
                 return
@@ -260,7 +268,7 @@ class Camera:
         if self.panne:
             raise Erreur(self.panne)
         if self.vivants and time.monotonic() - self.dernier > 2:
-            raise Erreur("la camera n'envoie plus rien")
+            raise Erreur("la caméra n'envoie plus rien")
 
     def ouvrir(self):
         u = self.usb
@@ -269,19 +277,19 @@ class Camera:
         if not self.h_usb:
             aide = ("Sinon, installe le driver WinUSB avec Zadig." if WINDOWS
                     else "Sinon, relance la commande avec sudo devant.")
-            raise Erreur("Camera absente ou acces refuse. Verifie le branchement. " + aide)
-        log.info("Camera ouverte (vitesse USB : %d, attendu 3)"
+            raise Erreur("Caméra absente ou accès refusé. Vérifie le branchement. " + aide)
+        log.info("Caméra ouverte (vitesse USB : %d, attendu 3)"
             % u.libusb_get_device_speed(u.libusb_get_device(self.h_usb)))
         u.libusb_set_auto_detach_kernel_driver(self.h_usb, 1)
         r = u.libusb_claim_interface(self.h_usb, 0)
         if r < 0:
-            raise Erreur("Le systeme garde la camera pour lui (%s). Essaie avec sudo." % self.nom_err(r))
+            raise Erreur("Le système garde la caméra pour lui (%s). Essaie avec sudo." % self.nom_err(r))
 
     def fermer_usb(self):
         if not self.h_usb:
             return
         u = self.usb
-        self.gen += 1  # les transferts en cours ne seront plus relances
+        self.gen += 1  # les transferts en cours ne seront plus relancés
         for p, _t in self.garde[-NTRANS:]:
             u.libusb_cancel_transfer(p)
         fin = time.monotonic() + 0.5
@@ -294,10 +302,10 @@ class Camera:
         self.h_usb = None
 
     def fermer(self):
-        """Arreter la camera et la liberer."""
+        """Arrêter la caméra et la libérer."""
         self.fin = True
         self.fil.join(4)
-        self.brut.put(None)  # reveiller le fil des images
+        self.brut.put(None)  # réveiller le fil des images
 
     def _ctrl(self, req, index, valeur):
         buf = (C.c_ubyte * 2)()
@@ -316,7 +324,7 @@ class Camera:
             r, _v = self._ctrl(0xB4, index, valeur)
             if r >= 0:
                 return
-        raise Erreur("ecriture 0x%04x : %s" % (index, self.nom_err(r)))
+        raise Erreur("écriture 0x%04x : %s" % (index, self.nom_err(r)))
 
     def ecrire_simple(self, reg, valeur):
         self.ecrire((valeur & 0xFF00) | reg, 0x8800 | (valeur & 0xFF))
@@ -332,7 +340,7 @@ class Camera:
             if v == voulu:
                 return
             self.pomper(0.01)
-        raise Erreur("le capteur reste dans l'etat %d au lieu de %d" % (v, voulu))
+        raise Erreur("le capteur reste dans l'état %d au lieu de %d" % (v, voulu))
 
     def initialiser(self):
         self.ecrire_simple(0xF0, 0)
@@ -348,7 +356,7 @@ class Camera:
         for essai in range(4):
             try:
                 self._format(largeur)
-                log.info("Format %d x %d accepte" % (largeur, TAILLES[largeur][0]))
+                log.info("Format %d x %d accepté" % (largeur, TAILLES[largeur][0]))
                 return
             except Erreur as e:
                 log.info("format %d, essai %d : %s" % (largeur, essai + 1, e))
@@ -358,7 +366,7 @@ class Camera:
         grand = largeur != 800
         self.suite(MODES[largeur])
         etat = max(self.lire_registre(0xC8), 0)
-        log.info("etat du capteur : %d" % etat)
+        log.info("état du capteur : %d" % etat)
         if (etat == 3 and not grand) or (etat == 7 and grand):
             self.suite(GC)
         elif grand:
@@ -373,9 +381,9 @@ class Camera:
             self.attendre_etat(3)
             self.suite(BA[3:])
 
-    # --- Reglages (variables internes du MT9D131) ----------------------------
+    # --- Réglages (variables internes du MT9D131) ----------------------------
     VARS = {"seq.mode": 0xA102, "seq.fd": 0xA12A, "ae.minIndex": 0xA20D,
-            "ae.maxR12": 0x220B, "ae.saut": 0xA209, "ae.vitesse": 0xA20A,
+            "ae.maxIndex": 0xA20E, "ae.maxR12": 0x220B, "ae.saut": 0xA209, "ae.vitesse": 0xA20A,
             "ae.cible": 0xA206, "fd.mode": 0xA404, "fd.pas60": 0x2411, "fd.pas50": 0x2413}
 
     def var_lire(self, adr):
@@ -386,7 +394,7 @@ class Camera:
         self.ecrire_simple(0xC6, self.VARS[nom])
         self.ecrire_simple(0xC8, valeur)
         relu = self.var_lire(self.VARS[nom])
-        if nom == "fd.mode" and relu >= 0:  # les autres bits sont des temoins
+        if nom == "fd.mode" and relu >= 0:  # les autres bits sont des témoins
             relu &= 0xC0
             valeur &= 0xC0
         if relu != valeur:
@@ -394,7 +402,7 @@ class Camera:
         return relu == valeur
 
     def mesurer_ligne(self):
-        """Duree d'une ligne du capteur, deduite du flux USB (1 paquet = 0,125 ms)."""
+        """Durée d'une ligne du capteur, déduite du flux USB (1 paquet = 0,125 ms)."""
         fin = time.time() + 6
         while self.numero < self.premiere + 3 and time.time() < fin:
             self.pomper(0.05)
@@ -403,9 +411,9 @@ class Camera:
             self.pomper(0.05)
         n = self.numero - i0
         if n < 5:
-            raise Erreur("pas assez d'images recues")
+            raise Erreur("pas assez d'images reçues")
         self.ligne_ms = (self.nb["pleins"] - p0) * 0.125 / n / (600 if self.largeur == 800 else 1200)
-        log.info("Duree d'une ligne : %.4f ms" % self.ligne_ms)
+        log.info("Durée d'une ligne : %.4f ms" % self.ligne_ms)
 
     def lire_pose(self):
         self.ecrire_simple(0xF0, 0)
@@ -418,6 +426,11 @@ class Camera:
         self.ecrire_simple(0x09, max(1, int(round(ms / self.ligne_ms))))
         self.ecrire_simple(0xF0, 1)
 
+    def _mesures(self):
+        self.ecrire_simple(0xF0, 1)
+        return {"luminosite": self.var_lire(0xA21B), "gain": self.var_lire(0xA21F),
+                "pose_ms": round(self.lire_pose() * self.ligne_ms, 1)}
+
     def _antistries(self, hz):
         if self.ligne_ms is None:
             self.mesurer_ligne()
@@ -426,8 +439,9 @@ class Camera:
             vals = {"fd.pas50": int(round(10 / self.ligne_ms)),
                     "fd.pas60": int(round(500 / 60 / self.ligne_ms)),
                     "fd.mode": 0xC0 if hz == 50 else 0x80, "ae.minIndex": 1, "seq.fd": 1}
-        # Exposition automatique plus rapide que d'origine (2 et 8)
-        vals.update({"ae.maxR12": 1200, "ae.saut": 1, "ae.vitesse": 32})
+        # Exposition automatique : jusqu'à 8 pas de 10 ms (au-delà, la cadence
+        # baisserait), et adaptation plus rapide que d'origine (2 et 8).
+        vals.update({"ae.maxIndex": 8, "ae.maxR12": 1200, "ae.saut": 1, "ae.vitesse": 32})
         for nom, v in vals.items():
             self.var_ecrire(nom, v)
         self.ecrire_simple(0xC6, 0xA103)  # seq.cmd = 6 : appliquer
@@ -435,7 +449,7 @@ class Camera:
         self.pomper(0.8)
 
     def _regler(self, nom, v):
-        self.ecrire_simple(0xF0, 1)
+        self.ecrire_simple(0xF0, 1)  # page des variables
         if nom == "exposition":
             self.var_ecrire("ae.cible", v)
         elif nom == "pose":
@@ -449,16 +463,16 @@ class Camera:
         log.info("%s = %d", nom, v)
 
     def _appliquer(self):
-        """Au demarrage et apres une coupure : remettre les reglages voulus."""
+        """Au démarrage et après une coupure : remettre les réglages voulus."""
         for nom in ("antistries", "exposition", "pose"):
             self._regler(nom, self.reglages[nom])
 
-    # --- Reception des images ------------------------------------------------
+    # --- Réception des images ------------------------------------------------
     def demarrer(self):
         u = self.usb
         r = u.libusb_set_interface_alt_setting(self.h_usb, 0, self.alt)
         if r < 0:
-            raise Erreur("reglage USB %d : %s" % (self.alt, self.nom_err(r)))
+            raise Erreur("réglage USB %d : %s" % (self.alt, self.nom_err(r)))
         self.pas = {1: 3000, 2: 2880}[self.alt]
         self.gen += 1
         self.brut.put(None)  # repartir sur une nouvelle image
@@ -476,7 +490,7 @@ class Camera:
             for d in t.iso:
                 d.length = self.pas
             nouveaux.append((p, (buf, cb)))
-        # Garder aussi la serie precedente : un transfert perdu peut encore exister
+        # Garder aussi la série précédente : un transfert perdu peut encore exister
         self.garde = self.garde[-NTRANS:] + nouveaux
         self.dernier = time.monotonic()
         for p, _t in nouveaux:
@@ -486,7 +500,7 @@ class Camera:
             self.vivants += 1
 
     def _recu(self, p, gen):
-        """Appele par libusb : copier, relancer, rien de plus."""
+        """Appelé par libusb : copier, relancer, rien de plus."""
         try:
             t = C.cast(p, C.POINTER(Transfer)).contents
             if gen != self.gen:
@@ -508,7 +522,7 @@ class Camera:
             self.panne = repr(e)
         self.vivants -= 1
 
-    # --- Fil images : reconstituer les images a partir des paquets -----------
+    # --- Fil images : reconstituer les images à partir des paquets -----------
     def _images(self):
         while not self.fin:
             lot = self.brut.get()
@@ -519,10 +533,10 @@ class Camera:
             pas, pos = len(brut) // NPAQ, 0
             for _l, n, statut in struct.iter_unpack("=IIi", infos):
                 # Comme le driver d'origine : l'erreur "protocole" (1) est normale
-                # avec cette camera, y compris sans donnees (= pause entre images).
+                # avec cette caméra, y compris sans données (= pause entre images).
                 if statut in (0, 1):
                     if statut and n == pas:
-                        # longueur non fiable : retirer les tiers restes a zero
+                        # longueur non fiable : retirer les tiers restés à zéro
                         while n > 0 and brut[pos + n - 1] == 0 and brut[pos + n - 2] == 0:
                             n -= pas // 3
                     self._paquet(brut[pos:pos + n])
@@ -554,7 +568,7 @@ class Camera:
                 self._publier(bytes(self.tampon[:self.taille]))
             else:
                 self.nb["courtes"] += 1
-                if n >= self.taille // 2:  # incomplete : montrer quand meme, fin en gris
+                if n >= self.taille // 2:  # incomplète : montrer quand même, fin en gris
                     self._publier(bytes(self.tampon) + b"\x80" * (self.taille - n))
         self.tampon = bytearray()
         self.synchro = True

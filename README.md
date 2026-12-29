@@ -1,81 +1,53 @@
 # cynove-usbcam
 
-Faire revivre les caméras USB **Cynove USBCAM MIC 2M** (`MICV3-9131`, USB `17db:9195`) sur un ordinateur actuel, sans le vieux driver Linux d'origine.
+[![Tests](https://github.com/DCuserName/cynove-usbcam/actions/workflows/tests.yml/badge.svg)](https://github.com/DCuserName/cynove-usbcam/actions/workflows/tests.yml)
 
-*English: a minimal Python driver for Cynove USBCAM MIC 2M cameras (MT9D131 sensor, USB `17db:9195`). They look like webcams but are not UVC compliant, so no OS supports them out of the box. `cynove.py` talks to them directly through libusb; `visionneuse.py` is a small example that shows the live picture in your browser.*
+*[Read this in English](README.en.md)*
 
-Ces caméras équipaient notamment des appareils de prise de mesures pour opticiens. Elles se déclarent comme des webcams, mais ne respectent pas le standard UVC : Windows, macOS et Linux les détectent sans pouvoir afficher d'image.
+Un petit driver Python pour réutiliser les caméras USB **Cynove USBCAM MIC 2M** (`MICV3-9131`, USB `17db:9195`) sur un ordinateur actuel.
 
-## Contenu
-
-| Fichier | Rôle |
+| Avant | Arrière |
 |---|---|
-| `cynove.py` | le driver : ouvrir la caméra, recevoir les images, régler l'exposition |
-| `visionneuse.py` | un exemple : l'image en direct dans le navigateur, avec un bouton photo |
-| `docs/PROTOCOLE.md` | comment la caméra communique |
+| ![La carte vue côté objectif](docs/images/carte-avant.jpg) | ![Le dos de la carte, avec l'étiquette USBCAM MIC 2M](docs/images/carte-arriere.jpg) |
 
-Trois tailles : 800 × 600 (environ 11 images/s), 1280 × 960 et 1600 × 1200 (environ 5 images/s). Si le flux se coupe ou si la caméra est débranchée puis rebranchée, l'image reprend toute seule.
+## Pourquoi
 
-## État des tests
+On trouve ces caméras dans d'anciens appareils, par exemple des miroirs de prise de mesures pour opticiens. Elles sont bonnes, mais inutilisables telles quelles : elles se présentent comme des webcams sans respecter le standard UVC. Windows, macOS et Linux les détectent, puis n'affichent rien. Le seul driver que j'ai trouvé date de Linux 3.16.
 
-| Système | Image | Remarque |
-|---|---|---|
-| Windows 11 | oui | driver WinUSB installé avec Zadig |
-| Linux Mint 27 | oui | lancé avec `sudo` |
-| macOS | pas encore testé | |
+Ce projet parle directement à la caméra par l'USB. Il ne demande ni vieux système, ni module noyau.
 
-Essais faits en 800 × 600. Les deux grandes tailles n'ont été vérifiées qu'avec une caméra simulée. Vos retours sont bienvenus.
+## Est-ce ma caméra ?
 
-## Installation
+- L'étiquette au dos indique **USBCAM MIC 2M**.
+- L'ordinateur voit un appareil USB **`17db:9195`**, nommé **MICV3-9131** : `lsusb` sous Linux, Gestionnaire de périphériques sous Windows, Informations système sous macOS.
 
-Il faut Python 3.8 ou plus récent.
+## Démarrage rapide
 
-### Windows
+Il faut Python 3.9 ou plus récent.
 
-1. Brancher la caméra et ouvrir [Zadig](https://zadig.akeo.ie/).
-2. *Options* → *List All Devices*, puis choisir **MICV3-9131**.
-3. **Vérifier que « USB ID » affiche `17DB 9195`** : se tromper de ligne remplacerait le driver d'un autre appareil.
-4. Choisir **WinUSB**, puis *Install Driver* ou *Replace Driver*.
-5. Dans un terminal :
+**Windows** : installez d'abord le driver WinUSB avec Zadig ([marche à suivre](docs/GUIDE.md#windows)), puis :
 
 ```
 python -m pip install -r requirements.txt
 python visionneuse.py
 ```
 
-### Linux
+**Linux** :
 
 ```
 sudo python3 visionneuse.py
 ```
 
-`libusb-1.0` est déjà présente sur la plupart des distributions.
+L'image s'affiche sur <http://127.0.0.1:8765>, accessible seulement depuis l'ordinateur. Le [guide](docs/GUIDE.md) détaille chaque étape, l'utilisation sans `sudo` et les problèmes courants.
 
-### macOS (non testé)
-
-```
-python3 -m pip install -r requirements.txt
-python3 visionneuse.py
-```
-
-## Utilisation
-
-### Voir l'image
-
-```
-python visionneuse.py [800|1280|1600]
-```
-
-La page s'ouvre sur <http://127.0.0.1:8765>, accessible seulement depuis cet ordinateur. `Ctrl+C` arrête le programme. Il crée un fichier `journal.txt` : joignez-le si vous signalez un problème.
-
-### Dans votre programme
+## Dans votre programme
 
 ```python
 import cynove
 
-with cynove.Camera(800) as cam:
+with cynove.Camera(800) as cam:     # 800, 1280 ou 1600 pixels de large
     cam.regler("exposition", 80)
-    image = cam.lire()          # octets UYVY, 2 par pixel
+    image = cam.lire()              # octets UYVY, 2 par pixel
 ```
 
 Avec NumPy et OpenCV, pour obtenir une image couleur ordinaire :
@@ -90,24 +62,55 @@ cv2.imwrite("photo.png", cv2.cvtColor(pixels, cv2.COLOR_YUV2BGR_UYVY))
 
 | Réglage | Valeurs | Effet |
 |---|---|---|
-| `exposition` | 10 à 150 | luminosité visée par l'exposition automatique |
-| `pose` | 0 à 80 | temps de pose en ms, 0 = automatique |
-| `antistries` | 0, 50, 60 | évite les stries dues à l'éclairage (50 Hz en Europe) |
+| `exposition` | 10 à 150 (départ : 60) | luminosité visée par l'exposition automatique |
+| `pose` | 0 à 80 (départ : 0) | temps de pose en ms, 0 = automatique |
+| `antistries` | 0, 50 ou 60 (départ : 50) | fréquence du secteur, contre les stries dues à l'éclairage |
 
-Dans une pièce sombre, l'exposition automatique atteint vite son maximum : il faut alors plus de lumière.
+`cam.mesures()` renvoie la luminosité mesurée, la pose et le gain. Si le flux se coupe ou si la caméra est débranchée puis rebranchée, tout reprend avec les mêmes réglages.
+
+## Dans Teams, Zoom ou OBS
+
+`webcam.py` envoie l'image à une caméra virtuelle, que ces logiciels voient comme une webcam ordinaire. Voir le [guide](docs/GUIDE.md#utiliser-la-caméra-comme-webcam).
+
+## Contenu
+
+| Fichier | Rôle |
+|---|---|
+| [`cynove.py`](cynove.py) | le driver, un seul fichier à copier dans votre projet |
+| [`visionneuse.py`](visionneuse.py) | l'image en direct dans le navigateur, avec un bouton photo |
+| [`webcam.py`](webcam.py) | la sortie vers une caméra virtuelle |
+| [`docs/GUIDE.md`](docs/GUIDE.md) | installation pas à pas et dépannage |
+| [`docs/PROTOCOLE.md`](docs/PROTOCOLE.md) | comment la caméra communique, avec schémas |
+| [`tests/`](tests) | tests automatiques avec une caméra simulée |
+
+## Ce qui a été vérifié
+
+| | Vraie caméra | Caméra simulée |
+|---|---|---|
+| Windows 11, 800 × 600 | oui, plus d'une heure sans arrêt | |
+| Linux Mint 27, 800 × 600 | oui | oui |
+| 1280 × 960 et 1600 × 1200 | non | oui |
+| `webcam.py` | non | en partie |
+| macOS | non | non |
+
+Cadence : environ 11 images/s en 800 × 600. Le driver d'origine annonce environ 5 images/s dans les grandes tailles.
 
 ## Limites
 
-- Ce n'est pas un driver système : la caméra n'apparaît pas dans Zoom, Teams ou OBS.
 - Une seule caméra à la fois.
-- Le driver d'origine gère aussi les modèles `17db:9132` et `17db:ace2`, pas ce programme.
+- La caméra manque vite de lumière en intérieur.
+- Le driver d'origine gère aussi les modèles `17db:9132` et `17db:ace2`. Ce projet ne les reconnaît pas, faute d'exemplaire pour essayer.
 
-## Fonctionnement
+## Contribuer
 
-Le protocole est décrit dans [docs/PROTOCOLE.md](docs/PROTOCOLE.md).
+Les retours et les *pull requests* sont bienvenus, surtout pour macOS, le Raspberry Pi et les autres modèles Cynove. Pour signaler un problème, joignez le fichier `journal.txt` créé par la visionneuse. Avant de proposer une modification, lancez les tests (Linux, avec un compilateur C) :
+
+```
+python3 -m unittest discover tests -v
+```
 
 ## Licence et origine
 
 Licence **GPL v2**, voir [LICENSE](LICENSE).
 
-Les séquences USB proviennent de l'étude du driver Linux `ovcynove` (version 215), publié sous GPL par Cynove et écrit par Jean-Philippe François et Damien Lebrun. Ce projet est indépendant : il n'est ni affilié à Cynove, ni approuvé par elle. Le driver d'origine n'est pas distribué ici.
+Les séquences USB proviennent de l'étude du driver Linux `ovcynove` (version 215), diffusé sous GPL par Cynove et écrit par Jean-Philippe François et Damien Lebrun. Ce projet est indépendant : il n'est ni affilié à Cynove, ni approuvé par elle. Le driver d'origine n'est pas distribué ici.
