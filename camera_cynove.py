@@ -12,6 +12,8 @@ import ctypes.util
 import json
 import os
 import platform
+import queue
+import struct
 import sys
 import threading
 import time
@@ -72,8 +74,11 @@ _v = (
     "004e0e7c009318a0008aa8be002c441900cbacfd00745b43"
 )
 VALEURS = [(int(_v[i:i + 4], 16), int(_v[i + 4:i + 8], 16)) for i in range(0, 2048, 8)]
-BORNES = {"cible": (1, 200), "manuel": (0, 1), "pose": (1, 80), "saturation": (0, 127),
+BORNES = {"cible": (10, 150), "manuel": (0, 1), "pose": (1, 80), "saturation": (0, 127),
           "contraste": (0, 4), "gamma": (0, 2), "miroir": (0, 1)}
+# Etat normal du capteur : il garde les reglages tant qu'il est branche
+NORMAL = {"cible": 60, "manuel": 0, "pose": 40, "saturation": 127,
+          "contraste": 3, "gamma": 2, "miroir": 0}
 # largeur : (hauteur, reglage USB, paquets vides consecutifs = fin d'image)
 TAILLES = {800: (600, 1, 4), 1280: (960, 2, 2), 1600: (1200, 1, 2)}
 
@@ -95,9 +100,13 @@ class IsoDesc(C.Structure):
     _fields_ = [("length", C.c_uint), ("actual_length", C.c_uint), ("status", C.c_int)]
 
 
-NPAQ, NTRANS = 64, 8
+NPAQ, NTRANS = 64, 32  # 32 x 8 ms : un quart de seconde de reserve
 FUNC = C.WINFUNCTYPE if WINDOWS else C.CFUNCTYPE
 CB = FUNC(None, C.c_void_p)
+
+
+class Timeval(C.Structure):
+    _fields_ = [("s", C.c_long), ("us", C.c_int if sys.platform == "darwin" else C.c_long)]
 
 
 class Transfer(C.Structure):
@@ -138,7 +147,7 @@ def charger_libusb():
                 ("control_transfer", I, [P, C.c_uint8, C.c_uint8, C.c_uint16,
                                          C.c_uint16, P, C.c_uint16, C.c_uint]),
                 ("alloc_transfer", P, [I]), ("submit_transfer", I, [P]),
-                ("cancel_transfer", I, [P]), ("handle_events", I, [P]),
+                ("cancel_transfer", I, [P]), ("handle_events_timeout", I, [P, P]),
                 ("error_name", C.c_char_p, [I])):
             f = getattr(lib, "libusb_" + nom)
             f.restype, f.argtypes = res, args
@@ -150,6 +159,11 @@ def charger_libusb():
 
 # --- Camera -----------------------------------------------------------------
 class Camera:
+    """Un seul fil d'execution (_vie) parle a l'USB : images, reglages et reprises.
+
+    Les autres lui confient leurs demandes avec demander().
+    """
+
     def __init__(self, largeur):
         self.l = largeur
         self.h, self.alt, self.vides_max = TAILLES[largeur]
@@ -157,31 +171,132 @@ class Camera:
         self.derniere, self.numero = None, 0
         self.tampon, self.vides, self.synchro = bytearray(), 0, False
         self.nb = dict(paquets=0, pleins=0, erreurs=0, octets=0, courtes=0)
-        self.plus_grande = 0
-        self.actif, self.h_usb, self.trans, self.fatal = False, None, [], None
-        self.verrou, self.origine, self.ligne_ms = threading.RLock(), None, None
-        self.etat, self.depart = {}, {}
+        self.plus_grande, self.reprises = 0, 0
+        self.usb, self.ctx, self.h_usb = None, C.c_void_p(), None
+        self.gen, self.panne, self.garde = 0, None, []
+        self.vivants, self.dernier = 0, 0.0
+        self.message, self.fin = "Demarrage...", False
+        self.ligne_ms, self.hz, self.etat, self.pret = None, 50, dict(NORMAL), False
+        self.demandes, self.brut = queue.Queue(), queue.Queue()
 
     def nom_err(self, r):
         return self.usb.libusb_error_name(r).decode()
 
-    def ouvrir(self):
-        u = self.usb = charger_libusb()
-        self.ctx = C.c_void_p()
-        r = u.libusb_init(C.byref(self.ctx))
+    # --- Fil USB -------------------------------------------------------------
+    def lancer(self):
+        self.usb = charger_libusb()
+        r = self.usb.libusb_init(C.byref(self.ctx))
         if r < 0:
             raise Erreur("libusb_init : " + self.nom_err(r))
+        threading.Thread(target=self._images, daemon=True).start()
+        self.fil = threading.Thread(target=self._vie, daemon=True)
+        self.fil.start()
+
+    def _vie(self):
+        while not self.fin:
+            try:
+                self.ouvrir()
+                self.initialiser()
+                self.format(800)
+                if self.l != 800:
+                    self.format(self.l)
+                self.demarrer()
+                self.appliquer_tout()
+                self.pret, self.message = True, ""
+                log("Camera prete.")
+                while not self.fin:
+                    self.pomper(0.01)
+                    self._une_demande()
+            except Erreur as e:
+                if str(e) != self.message:
+                    log("Interruption : %s" % e)
+                self.message = str(e)
+            except Exception as e:
+                self.message = "erreur interne : %r" % e
+                log(self.message)
+            self.pret = False
+            self.fermer_usb()
+            if not self.fin:
+                self.reprises += 1
+                time.sleep(0.5)
+
+    def _une_demande(self):
+        try:
+            fonction, args, boite = self.demandes.get_nowait()
+        except queue.Empty:
+            return
+        try:
+            boite.put((fonction(*args), None))
+        except Erreur as e:
+            boite.put((None, str(e)))
+            raise
+
+    def demander(self, fonction, *args):
+        if not self.pret:
+            raise Erreur(self.message or "camera pas encore prete")
+        boite = queue.Queue()
+        self.demandes.put((fonction, args, boite))
+        try:
+            res, err = boite.get(timeout=12)
+        except queue.Empty:
+            raise Erreur("pas de reponse, la camera redemarre")
+        if err:
+            raise Erreur(err)
+        return res
+
+    def pomper(self, duree):
+        """Attendre sans jamais arreter la reception des images."""
+        fin = time.monotonic() + duree
+        while True:
+            reste = max(0.0, fin - time.monotonic())
+            tv = Timeval(0, int(min(reste, 0.05) * 1e6))
+            r = self.usb.libusb_handle_events_timeout(self.ctx, C.byref(tv))
+            if r < 0 and r != -10:
+                raise Erreur("evenements USB : " + self.nom_err(r))
+            self.verifier()
+            if time.monotonic() >= fin:
+                return
+
+    def verifier(self):
+        if self.panne:
+            raise Erreur(self.panne)
+        if self.vivants and time.monotonic() - self.dernier > 2:
+            raise Erreur("la camera n'envoie plus rien")
+
+    def ouvrir(self):
+        u = self.usb
+        self.panne, self.vivants = None, 0
         self.h_usb = u.libusb_open_device_with_vid_pid(self.ctx, VID, PID)
         if not self.h_usb:
-            aide = ("installe le driver WinUSB avec Zadig" if WINDOWS
-                    else "relance la commande avec sudo devant")
-            raise Erreur("Camera absente ou acces refuse. Verifie le branchement, puis " + aide + ".")
+            aide = ("Sinon, installe le driver WinUSB avec Zadig." if WINDOWS
+                    else "Sinon, relance la commande avec sudo devant.")
+            raise Erreur("Camera absente ou acces refuse. Verifie le branchement. " + aide)
         log("Camera ouverte (vitesse USB : %d, attendu 3)"
             % u.libusb_get_device_speed(u.libusb_get_device(self.h_usb)))
         u.libusb_set_auto_detach_kernel_driver(self.h_usb, 1)
         r = u.libusb_claim_interface(self.h_usb, 0)
         if r < 0:
             raise Erreur("Le systeme garde la camera pour lui (%s). Essaie avec sudo." % self.nom_err(r))
+
+    def fermer_usb(self):
+        if not self.h_usb:
+            return
+        u = self.usb
+        self.gen += 1  # les transferts en cours ne seront plus relances
+        for p, _t in self.garde[-NTRANS:]:
+            u.libusb_cancel_transfer(p)
+        fin = time.monotonic() + 0.5
+        while self.vivants > 0 and time.monotonic() < fin:
+            tv = Timeval(0, 20000)
+            u.libusb_handle_events_timeout(self.ctx, C.byref(tv))
+        u.libusb_set_interface_alt_setting(self.h_usb, 0, 0)
+        u.libusb_release_interface(self.h_usb, 0)
+        u.libusb_close(self.h_usb)
+        self.h_usb = None
+
+    def arreter(self):
+        self.fin = True
+        self.fil.join(4)
 
     def _ctrl(self, req, index, valeur):
         buf = (C.c_ubyte * 2)()
@@ -210,12 +325,12 @@ class Camera:
             self.ecrire(i, v)
 
     def attendre_etat(self, voulu):
-        fin = time.time() + 5
+        fin, v = time.time() + 5, -1
         while time.time() < fin:
             v = self.lire(0xC8)
             if v == voulu:
                 return
-            time.sleep(0.01)
+            self.pomper(0.01)
         raise Erreur("le capteur reste dans l'etat %d au lieu de %d" % (v, voulu))
 
     def initialiser(self):
@@ -225,7 +340,7 @@ class Camera:
         if self.lire(0x0D) == 0:
             self.lire(0xF5)
         self.suite(PLL)
-        time.sleep(0.1)
+        self.pomper(0.1)
         self.ecrire_simple(0x65, 0)
 
     def format(self, largeur):
@@ -247,9 +362,9 @@ class Camera:
             self.suite(GC)
         elif grand:
             self.suite(AB[:1])
-            time.sleep(0.001)
+            self.pomper(0.001)
             self.suite(AB[2:5])
-            time.sleep(0.010)
+            self.pomper(0.010)
             self.suite(AB[5:])
             self.attendre_etat(7)
         else:
@@ -279,51 +394,46 @@ class Camera:
 
     def mesurer_ligne(self):
         """Duree d'une ligne du capteur, deduite du flux USB (1 paquet = 0,125 ms)."""
+        fin = time.time() + 6
+        while self.numero < self.premiere + 3 and time.time() < fin:
+            self.pomper(0.05)
         p0, i0 = self.nb["pleins"], self.numero
-        fin = time.time() + 8
-        while self.numero < i0 + 20 and time.time() < fin and not self.fatal:
-            time.sleep(0.1)
+        while self.numero < i0 + 15 and time.time() < fin:
+            self.pomper(0.05)
         n = self.numero - i0
         if n < 5:
-            return
-        lignes = 600 if self.l == 800 else 1200
-        self.ligne_ms = (self.nb["pleins"] - p0) * 0.125 / n / lignes
+            raise Erreur("pas assez d'images recues")
+        self.ligne_ms = (self.nb["pleins"] - p0) * 0.125 / n / (600 if self.l == 800 else 1200)
         log("Duree d'une ligne : %.4f ms" % self.ligne_ms)
 
     def anti(self, hz):
-        with self.verrou:
-            if self.ligne_ms is None:
-                self.mesurer_ligne()
-            if self.ligne_ms is None:
-                return "Mesure impossible, pas assez d'images."
-            self.ecrire_simple(0xF0, 1)
-            if self.origine is None:
-                self.origine = {n: self.var_lire(a) for n, a in self.VARS.items()}
-                log("Reglages d'origine : %s" % self.origine)
-            if hz:
-                pas = {f: int(round(500.0 / f / self.ligne_ms)) for f in (50, 60)}
-                vals = {"fd.pas50": pas[50], "fd.pas60": pas[60],
-                        "fd.mode": 0xC0 if hz == 50 else 0x80, "ae.minIndex": 1,
-                        "seq.fd": 1, "seq.mode": self.origine["seq.mode"] | 3}
-            else:
-                vals = {n: v for n, v in self.origine.items() if n != "ae.cible"}
-            if self.etat.get("manuel"):
-                vals = dict(vals, **{"seq.mode": vals["seq.mode"] & ~1})
-            ok = all([self.var_ecrire(n, v) for n, v in vals.items() if v >= 0])
-            self.ecrire_simple(0xC6, 0xA103)  # seq.cmd = 6 : appliquer
-            self.ecrire_simple(0xC8, 6)
-            time.sleep(1.5)
-            if self.etat.get("manuel"):
-                self.poser(self.etat["pose"])
-            pose = self.lire_pose()
-            msg = "%s ; pose = %d lignes = %.1f ms" % (
-                "Anti-stries %d Hz" % hz if hz else "Reglage d'origine", pose, pose * self.ligne_ms)
-            if not ok:
-                msg += " (certains reglages non confirmes)"
-            log(msg)
-            return msg
+        if self.ligne_ms is None:
+            self.mesurer_ligne()
+        self.hz = hz
+        self.ecrire_simple(0xF0, 1)
+        mode = 15 - (1 if self.etat["manuel"] else 0)
+        if hz:
+            pas = {f: int(round(500.0 / f / self.ligne_ms)) for f in (50, 60)}
+            vals = {"fd.pas50": pas[50], "fd.pas60": pas[60],
+                    "fd.mode": 0xC0 if hz == 50 else 0x80, "ae.minIndex": 1,
+                    "seq.fd": 1, "seq.mode": mode}
+        else:
+            vals = {"fd.pas50": 188, "fd.pas60": 157, "fd.mode": 2, "ae.minIndex": 4,
+                    "seq.fd": 2, "seq.mode": mode}
+        ok = all([self.var_ecrire(n, v) for n, v in vals.items()])
+        self.ecrire_simple(0xC6, 0xA103)  # seq.cmd = 6 : appliquer
+        self.ecrire_simple(0xC8, 6)
+        self.pomper(0.8)
+        if self.etat["manuel"]:
+            self.poser(self.etat["pose"])
+        pose = self.lire_pose()
+        msg = "%s ; pose = %.0f ms" % (
+            "Anti-stries %d Hz" % hz if hz else "Reglage d'origine", pose * self.ligne_ms)
+        if not ok:
+            msg += " (certains reglages non confirmes)"
+        log(msg)
+        return msg
 
-    # --- Exposition et image -------------------------------------------------
     def lire_pose(self):
         self.ecrire_simple(0xF0, 0)
         n = self.lire(0x09)
@@ -339,125 +449,124 @@ class Camera:
         self.suite(GAMMA_A)
         return max(self.lire(0xC8), 0) & 0xFF
 
-    def lire_reglages(self):
-        with self.verrou:
-            e = self.etat
-            self.ecrire_simple(0xF0, 1)
-            e["cible"] = max(self.var_lire(self.VARS["ae.cible"]), 1)
-            e["manuel"], e["miroir"] = 0, 0
-            e["pose"] = min(80, max(1, int(round(self.lire_pose() * self.ligne_ms))))
-            self.suite(SAT)
-            e["saturation"] = min(max(self.lire(0xC8), 0), 127)
-            g = self.lire_gamma()
-            e["gamma"], e["contraste"] = min(g & 15, 2), min(g >> 4, 4)
-            self.depart = dict(e)
-            log("Image au depart : %s" % e)
-
     def regler(self, nom, v):
-        with self.verrou:
-            if not self.etat:
-                raise Erreur("reglages pas encore prets, attends quelques secondes")
-            mini, maxi = BORNES[nom]
-            v = min(max(v, mini), maxi)
+        mini, maxi = BORNES[nom]
+        v = min(max(v, mini), maxi)
+        self.ecrire_simple(0xF0, 1)
+        if nom == "cible":
+            self.var_ecrire("ae.cible", v)
+        elif nom == "manuel":
+            if v and not self.etat["manuel"]:  # partir de la pose automatique
+                ms = self.lire_pose() * self.ligne_ms
+                self.etat["pose"] = min(80, max(1, int(round(ms))))
+            self.var_ecrire("seq.mode", 14 if v else 15)
+        elif nom == "pose":
+            if not self.etat["manuel"]:
+                self.regler("manuel", 1)
+            self.poser(v)
+        elif nom == "saturation":
+            self.suite(SAT)
+            self.suite([VALEURS[v]])
+        elif nom in ("gamma", "contraste"):
+            g = self.lire_gamma()
+            g = (g & 0xF0) | v if nom == "gamma" else (g & 0x0F) | (v << 4)
+            self.suite([VALEURS[g]] + GAMMA_B + [VALEURS[g]])
+            self.suite(RAFRAICHIR[:2])
+        elif nom == "miroir":
+            self.suite([MIROIR[0], MIROIR[1 + v]])
             self.ecrire_simple(0xF0, 1)
-            if nom == "cible":
-                self.var_ecrire("ae.cible", v)
-            elif nom == "manuel":
-                mode = max(self.var_lire(self.VARS["seq.mode"]), 0)
-                if v:  # partir de la pose choisie par l'automatisme
-                    self.etat["pose"] = min(80, max(1, int(round(self.lire_pose() * self.ligne_ms))))
-                self.var_ecrire("seq.mode", mode & ~1 if v else mode | 1)
-            elif nom == "pose":
-                if not self.etat["manuel"]:
-                    self.regler("manuel", 1)
-                self.poser(v)
-            elif nom == "saturation":
-                self.suite(SAT)
-                self.suite([VALEURS[v]])
-            elif nom in ("gamma", "contraste"):
-                g = self.lire_gamma()
-                g = (g & 0xF0) | v if nom == "gamma" else (g & 0x0F) | (v << 4)
-                self.suite([VALEURS[g]] + GAMMA_B + [VALEURS[g]])
-                self.suite(SAT)
-                sat = max(self.lire(0xC8), 0) & 0xFF
-                self.suite(RAFRAICHIR + [VALEURS[sat]])
-            elif nom == "miroir":
-                self.suite([MIROIR[0], MIROIR[1 + v]])
-                self.ecrire_simple(0xF0, 1)
-            self.etat[nom] = v
+        self.etat[nom] = v
+        log("reglage %s = %d" % (nom, v))
+
+    def appliquer_tout(self):
+        """Au demarrage et apres une coupure : remettre les reglages voulus."""
+        voulu = dict(self.etat)
+        self.anti(self.hz)
+        for nom in ("cible", "contraste", "gamma", "saturation", "miroir"):
+            self.regler(nom, voulu[nom])
+        if voulu["manuel"]:
+            self.regler("manuel", 1)
+            self.regler("pose", voulu["pose"])
 
     def reinitialiser(self):
-        with self.verrou:
-            for nom in ("cible", "saturation", "contraste", "gamma", "miroir", "manuel"):
-                if nom in self.depart and self.etat[nom] != self.depart[nom]:
-                    self.regler(nom, self.depart[nom])
+        for nom in ("manuel", "cible", "contraste", "gamma", "saturation", "miroir"):
+            self.regler(nom, NORMAL[nom])
 
     def demarrer(self):
         u = self.usb
         r = u.libusb_set_interface_alt_setting(self.h_usb, 0, self.alt)
         if r < 0:
             raise Erreur("reglage USB %d : %s" % (self.alt, self.nom_err(r)))
-        paquet = {1: 3000, 2: 2880}[self.alt]
-        self.cb = CB(self._recu)
-        self.actif = True
-        self.tampons = []
+        self.pas = {1: 3000, 2: 2880}[self.alt]
+        self.gen += 1
+        self.brut.put(None)  # repartir sur une nouvelle image
+        self.premiere = self.numero
+        cb = CB(lambda p, gen=self.gen: self._recu(p, gen))
+        nouveaux = []
         for _ in range(NTRANS):
             p = u.libusb_alloc_transfer(NPAQ)
             t = C.cast(p, C.POINTER(Transfer)).contents
-            buf = C.create_string_buffer(paquet * NPAQ)
-            self.tampons.append(buf)
+            buf = C.create_string_buffer(self.pas * NPAQ)
             t.dev_handle, t.endpoint, t.type = self.h_usb, 0x82, 1
-            t.timeout, t.length = 0, paquet * NPAQ
-            t.callback, t.buffer = self.cb, C.addressof(buf)
+            t.timeout, t.length = 0, self.pas * NPAQ
+            t.callback, t.buffer = cb, C.addressof(buf)
             t.num_iso_packets = NPAQ
             for d in t.iso:
-                d.length = paquet
-            self.trans.append(p)
-        self.pas, self.en_vol = paquet, 0
-        for p in self.trans:
+                d.length = self.pas
+            nouveaux.append((p, (buf, cb)))
+        # Garder aussi la serie precedente : un transfert perdu peut encore exister
+        self.garde = self.garde[-NTRANS:] + nouveaux
+        self.dernier = time.monotonic()
+        for p, _t in nouveaux:
             r = u.libusb_submit_transfer(p)
             if r < 0:
                 raise Erreur("lancement du flux : " + self.nom_err(r))
-            self.en_vol += 1
-        threading.Thread(target=self._boucle, daemon=True).start()
+            self.vivants += 1
 
-    def _boucle(self):
-        while self.en_vol > 0:
-            r = self.usb.libusb_handle_events(self.ctx)
-            if r < 0 and r != -10:
-                self.fatal = "evenements USB : " + self.nom_err(r)
-                return
-
-    def _recu(self, p):
+    def _recu(self, p, gen):
+        """Appele par libusb : copier, relancer, rien de plus."""
         try:
             t = C.cast(p, C.POINTER(Transfer)).contents
-            if self.actif and t.status == 0:
-                brut = C.string_at(t.buffer, t.length)
-                pos = 0
-                for d in t.iso:
-                    # Comme le driver d'origine : l'erreur "protocole" (1) est normale
-                    # avec cette camera, y compris sans donnees (= pause entre images).
-                    if d.status in (0, 1):
-                        n = d.actual_length
-                        if d.status and n == self.pas:
-                            # longueur non fiable : retirer les tiers restes a zero
-                            while n > 0 and brut[pos + n - 1] == 0 and brut[pos + n - 2] == 0:
-                                n -= self.pas // 3
-                        self._paquet(brut[pos:pos + n])
-                    if d.status:
-                        self.nb["erreurs"] += 1
-                    pos += self.pas
-            if self.actif and t.status in (0, 1):
+            if gen != self.gen:
+                self.vivants -= 1
+                return
+            if t.status in (0, 1):
+                if t.status == 0:
+                    self.brut.put((C.string_at(C.addressof(t.iso), 12 * NPAQ),
+                                   C.string_at(t.buffer, t.length)))
+                self.dernier = time.monotonic()
                 C.memset(t.buffer, 0, t.length)
                 r = self.usb.libusb_submit_transfer(p)
                 if r == 0:
                     return
-                self.fatal = "relance du flux : " + self.nom_err(r)
-            elif self.actif:
-                self.fatal = "flux interrompu (code %d), camera debranchee ?" % t.status
+                self.panne = "relance du flux : " + self.nom_err(r)
+            else:
+                self.panne = "flux interrompu (code %d)" % t.status
         except Exception as e:  # ne jamais laisser remonter dans libusb
-            self.fatal = repr(e)
-        self.en_vol -= 1
+            self.panne = repr(e)
+        self.vivants -= 1
+
+    # --- Fil images : reconstituer les images a partir des paquets -----------
+    def _images(self):
+        while True:
+            lot = self.brut.get()
+            if lot is None or self.brut.qsize() > 100:
+                self.tampon, self.synchro, self.vides = bytearray(), False, 0
+                continue
+            infos, brut = lot
+            pas, pos = len(brut) // NPAQ, 0
+            for _l, n, statut in struct.iter_unpack("=IIi", infos):
+                # Comme le driver d'origine : l'erreur "protocole" (1) est normale
+                # avec cette camera, y compris sans donnees (= pause entre images).
+                if statut in (0, 1):
+                    if statut and n == pas:
+                        # longueur non fiable : retirer les tiers restes a zero
+                        while n > 0 and brut[pos + n - 1] == 0 and brut[pos + n - 2] == 0:
+                            n -= pas // 3
+                    self._paquet(brut[pos:pos + n])
+                if statut:
+                    self.nb["erreurs"] += 1
+                pos += pas
 
     def _paquet(self, data):
         self.nb["paquets"] += 1
@@ -486,25 +595,6 @@ class Camera:
         self.tampon = bytearray()
         self.synchro = True
 
-    def fermer(self):
-        if not self.h_usb:
-            return
-        try:
-            if self.depart and not self.fatal:
-                self.reinitialiser()
-        except Erreur:
-            pass
-        self.actif = False
-        for p in self.trans:
-            self.usb.libusb_cancel_transfer(p)
-        fin = time.time() + 2
-        while getattr(self, "en_vol", 0) > 0 and time.time() < fin:
-            time.sleep(0.02)
-        self.usb.libusb_set_interface_alt_setting(self.h_usb, 0, 0)
-        self.usb.libusb_release_interface(self.h_usb, 0)
-        self.usb.libusb_close(self.h_usb)
-        self.h_usb = None
-
 
 # --- Page web : la conversion des couleurs se fait dans le navigateur --------
 PAGE = """<!doctype html><html lang=fr><meta charset=utf-8><title>Caméra Cynove</title>
@@ -516,7 +606,7 @@ button,select{font:inherit;padding:8px 18px;margin:4px}#r{display:grid;grid-temp
 <canvas id=c width=800 height=600></canvas><button id=b>Enregistrer la photo</button>
 <label>Anti-stries <select id=z><option value=50>50 Hz (Europe)<option value=60>60 Hz<option value=0>Origine</select></label>
 <p id=s>En attente de la première image…</p><p id=g></p><div id=r>
-<label>Luminosité auto<input type=range id=cible min=1 max=200><b></b></label>
+<label>Luminosité auto<input type=range id=cible min=10 max=150><b></b></label>
 <label>Pose manuelle<input type=checkbox id=manuel><b></b></label>
 <label>Temps de pose<input type=range id=pose min=1 max=80 data-u=" ms"><b></b></label>
 <label>Saturation<input type=range id=saturation min=0 max=127><b></b></label>
@@ -545,10 +635,10 @@ function gris(){const m=document.getElementById('manuel').checked;document.getEl
 let attente={},enCours=false;
 function maj(e){if(e.erreur)g.textContent=e.erreur;for(const i of el)if(i.id in e&&!(i.id in attente)){coche(i)?i.checked=!!e[i.id]:i.value=e[i.id];dire(i)}gris()}
 async function lire(q){return(await fetch('/reglage'+(q||''))).json()}
-async function envoyer(){if(enCours)return;enCours=true;let k;try{while((k=Object.keys(attente)[0])){const v=attente[k];delete attente[k];g.textContent='';maj(await lire('?nom='+k+'&v='+v))}}catch(e){g.textContent='Échec'}enCours=false}
+async function envoyer(){if(enCours)return;enCours=true;let k;try{while((k=Object.keys(attente)[0])){const v=attente[k];delete attente[k];g.textContent='';maj(await lire('?nom='+k+'&v='+v));await new Promise(f=>setTimeout(f,80))}}catch(e){g.textContent='Échec'}enCours=false}
 for(const i of el)i.oninput=()=>{dire(i);attente[i.id]=coche(i)?+i.checked:i.value;gris();envoyer()};
 document.getElementById('raz').onclick=async()=>maj(await lire('?nom=reinit'));
-(async function init(){try{const e=await lire();if('cible'in e)return maj(e)}catch(x){}setTimeout(init,1000)})();
+(async function init(){try{const e=await lire();if(e.pret)return maj(e)}catch(x){}setTimeout(init,1000)})();
 document.getElementById('b').onclick=()=>c.toBlob(b=>{const a=document.createElement('a');
 a.href=URL.createObjectURL(b);a.download='photo_'+n+'.png';a.click()});
 </script></html>""".encode("utf-8")
@@ -573,7 +663,7 @@ def serveur(cam):
             try:
                 if self.path in ("/anti?hz=50", "/anti?hz=60", "/anti?hz=0"):
                     try:
-                        msg = cam.anti(int(self.path.rpartition("=")[2]))
+                        msg = cam.demander(cam.anti, int(self.path.rpartition("=")[2]))
                     except Erreur as e:
                         msg = "Echec : %s" % e
                     return self.rep(200, msg.encode("utf-8"), "text/plain; charset=utf-8")
@@ -582,23 +672,23 @@ def serveur(cam):
                     try:
                         nom = q.get("nom", [""])[0]
                         if nom == "reinit":
-                            cam.reinitialiser()
+                            cam.demander(cam.reinitialiser)
                         elif nom in BORNES:
-                            cam.regler(nom, int(q["v"][0]))
+                            cam.demander(cam.regler, nom, int(q["v"][0]))
                     except (Erreur, KeyError, ValueError) as e:
                         err = "Echec : %s" % e
                         log(err)
-                    corps = json.dumps(dict(cam.etat, erreur=err)).encode("utf-8")
+                    corps = json.dumps(dict(cam.etat, erreur=err, pret=cam.pret)).encode("utf-8")
                     return self.rep(200, corps, "application/json")
                 if not self.path.startswith("/image"):
                     return self.rep(200, PAGE, "text/html; charset=utf-8")
                 apres = int(self.path.rpartition("=")[2] or 0)
                 fin = time.time() + 3
-                while cam.numero == apres and time.time() < fin and not cam.fatal:
+                while cam.numero == apres and time.time() < fin and not cam.message:
                     time.sleep(0.01)
                 num, img = cam.numero, cam.derniere
-                if cam.fatal or num == apres or img is None:
-                    msg = cam.fatal or "Pas d'image complète pour l'instant…"
+                if num == apres or img is None:
+                    msg = cam.message or "Pas d'image complète pour l'instant…"
                     return self.rep(503, msg.encode("utf-8"), "text/plain; charset=utf-8")
                 self.rep(200, img, "application/octet-stream",
                          Largeur=cam.l, Hauteur=cam.h, Numero=num)
@@ -614,40 +704,28 @@ def main():
     log("Systeme : %s, Python %s" % (platform.platform(), platform.python_version()))
     cam = Camera(int(arg))
     try:
-        cam.ouvrir()
-        cam.initialiser()
-        cam.format(800)
-        if cam.l != 800:
-            cam.format(cam.l)
         srv = serveur(cam)
-        cam.demarrer()
+        cam.lancer()
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         url = "http://127.0.0.1:%d" % PORT
         log("Ouvre cette adresse dans le navigateur : " + url)
         if not (hasattr(os, "geteuid") and os.geteuid() == 0):
             webbrowser.open(url)
         log("Ctrl+C pour arreter.")
-        try:
-            cam.anti(50)
-            cam.lire_reglages()
-        except Erreur as e:
-            log("Anti-stries : %s" % e)
         tours = 0
-        while not cam.fatal:
+        while True:
             time.sleep(3)
             tours += 1
-            if tours <= 5 or tours % 20 == 0:
-                log("images : %d | courtes : %d | plus grande : %d/%d | paquets : %d dont %d pleins, "
-                    "%d erreurs (normal) | %d octets" % (cam.numero, cam.nb["courtes"], cam.plus_grande,
-                                                cam.taille, cam.nb["paquets"], cam.nb["pleins"],
-                                                cam.nb["erreurs"], cam.nb["octets"]))
-        log("ERREUR : " + cam.fatal)
+            if tours <= 5 or tours % 10 == 0:
+                log("images : %d | courtes : %d | reprises : %d | plus grande : %d/%d | paquets : %d "
+                    "dont %d pleins, %d erreurs (normal)" % (
+                        cam.numero, cam.nb["courtes"], cam.reprises, cam.plus_grande, cam.taille,
+                        cam.nb["paquets"], cam.nb["pleins"], cam.nb["erreurs"]))
     except KeyboardInterrupt:
         log("Arret demande.")
+        cam.arreter()
     except (Erreur, OSError) as e:
         log("ERREUR : %s" % e)
-    finally:
-        cam.fermer()
 
 
 if __name__ == "__main__":

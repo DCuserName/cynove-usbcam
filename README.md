@@ -13,6 +13,7 @@ Ces caméras équipaient notamment des appareils de prise de mesures pour optici
 - Enregistrement de photos en PNG
 - Réglages : luminosité automatique, temps de pose manuel, saturation, contraste, gamma, miroir
 - Anti-scintillement 50 / 60 Hz, contre les stries dues à l'éclairage
+- Reprise automatique si le flux USB se coupe ou si la caméra est débranchée puis rebranchée
 
 ## État des tests
 
