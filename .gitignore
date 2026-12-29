@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+journal.txt
+photo_*.png
+*.ko
+.DS_Store
