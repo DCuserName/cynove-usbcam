@@ -113,6 +113,9 @@ Les retours et les *pull requests* sont bienvenus, surtout pour macOS, le Raspbe
 ```
 python3 -m unittest discover tests -v
 ```
+## Histoire du projet
+
+J'ai récupéré ces caméras dans un ancien miroir de prise de mesures pour opticien. J'ai démarré la machine sur un Linux externe pour en extraire le driver d'origine, puis testé chaque version sur la vraie caméra, sous Linux et Windows. Le code a été écrit avec l'aide de Claude (IA).
 
 ## Licence et origine
 
