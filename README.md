@@ -10,6 +10,10 @@ Un petit driver Python pour réutiliser les caméras USB **Cynove USBCAM MIC 2M*
 |---|---|
 | ![La carte vue côté objectif](docs/images/carte-avant.jpg) | ![Le dos de la carte, avec l'étiquette USBCAM MIC 2M](docs/images/carte-arriere.jpg) |
 
+Une photo prise avec la caméra et la visionneuse, en 800 × 600, sans retouche :
+
+![Voiture miniature blanche sur son socle](docs/images/exemple.jpg)
+
 ## Pourquoi
 
 On trouve ces caméras dans d'anciens appareils, par exemple des miroirs de prise de mesures pour opticiens. Elles sont bonnes, mais inutilisables telles quelles : elles se présentent comme des webcams sans respecter le standard UVC. Windows, macOS et Linux les détectent, puis n'affichent rien. Le seul driver que j'ai trouvé date de Linux 3.16.
