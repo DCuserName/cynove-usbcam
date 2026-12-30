@@ -4,6 +4,8 @@
 
 A small Python driver to reuse **Cynove USBCAM MIC 2M** USB cameras (`MICV3-9131`, USB `17db:9195`, Micron MT9D131 sensor) on a modern computer.
 
+In the Windows Device Manager, the hardware ID reads **`USB\VID_17DB&PID_9195`**.
+
 These cameras are found in old equipment such as opticians' measuring mirrors. They advertise themselves as webcams but do not follow the UVC standard, so Windows, macOS and Linux detect them and show nothing. This project talks to the camera directly over USB: no old system, no kernel module.
 
 A picture taken with the camera and the viewer, at 800 × 600, unedited:

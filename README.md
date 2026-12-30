@@ -24,6 +24,7 @@ Ce projet parle directement à la caméra par l'USB. Il ne demande ni vieux syst
 
 - L'étiquette au dos indique **USBCAM MIC 2M**.
 - L'ordinateur voit un appareil USB **`17db:9195`**, nommé **MICV3-9131** : `lsusb` sous Linux, Gestionnaire de périphériques sous Windows, Informations système sous macOS.
+- Sous Windows, le numéro d'identification du matériel s'écrit **`USB\VID_17DB&PID_9195`**.
 
 ## Démarrage rapide
 
