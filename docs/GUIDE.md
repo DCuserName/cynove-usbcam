@@ -76,6 +76,12 @@ python visionneuse.py [800|1280|1600]
 - **Pose** : temps de pose fixe. Tout à gauche, il est automatique. Plus il est long, plus l'image est claire, mais plus les mouvements sont flous.
 - **Anti-stries** : 50 Hz en Europe, 60 Hz en Amérique du Nord.
 
+La même scène, une lampe allumée, avec l'exposition au minimum puis au maximum :
+
+| Exposition auto à 10 | Exposition auto à 150 |
+|---|---|
+| ![Seule la lampe est visible](images/exposition-min.jpg) | ![Le décor est visible, la lampe est éblouissante](images/exposition-max.jpg) |
+
 L'image est floue ? Tournez doucement l'objectif : il est monté sur un filetage. `Ctrl+C` dans le terminal arrête le programme.
 
 ## Utiliser la caméra comme webcam

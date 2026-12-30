@@ -43,7 +43,7 @@ with cynove.Camera(800) as cam:     # 800, 1280 or 1600 pixels wide
 
 ## Status
 
-Tested on a real camera at 800 × 600 on Windows 11 (over an hour non-stop) and Linux Mint 27, at about 11 frames per second. The larger sizes were only tested against a simulated camera. macOS is untested. Reports and pull requests are welcome.
+Tested on a real camera at 800 × 600 on Windows 11 (over an hour, with one automatic recovery) and Linux Mint 27, at about 11 frames per second. The larger sizes were only tested against a simulated camera. macOS is untested. Reports and pull requests are welcome.
 
 The code comments, the [step-by-step guide](docs/GUIDE.md) and the [protocol notes](docs/PROTOCOLE.md) are in French.
 

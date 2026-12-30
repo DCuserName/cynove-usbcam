@@ -26,10 +26,10 @@ log = logging.getLogger("visionneuse")
 PAGE = """<!doctype html><html lang=fr><meta charset=utf-8><title>Caméra Cynove</title>
 <style>body{margin:0;background:#16181d;color:#eee;font:16px system-ui;text-align:center}
 canvas{max-width:96vw;max-height:74vh;margin:12px auto;display:block;background:#000}
-button,select{font:inherit;padding:6px 14px}label{display:inline-flex;gap:8px;align-items:center;margin:6px 12px}</style>
+button,select{font:inherit;padding:6px 14px}span{min-width:3em;text-align:left}label{display:inline-flex;gap:8px;align-items:center;margin:6px 12px}</style>
 <canvas id=c width=800 height=600></canvas>
 <button id=photo>Enregistrer la photo</button>
-<label>Exposition auto <input type=range id=exposition min=10 max=150></label>
+<label>Exposition auto <input type=range id=exposition min=10 max=150> <span id=vise></span></label>
 <label>Pose <input type=range id=pose min=0 max=80> <span id=ms></span></label>
 <label>Anti-stries <select id=antistries><option value=50>50 Hz (Europe)<option value=60>60 Hz<option value=0>Non</select></label>
 <p id=s>En attente de la première image…</p><script>
@@ -46,7 +46,7 @@ for(let k=1;k<4;k+=2){const y=d[i+k];o[j++]=y+a;o[j++]=y+b;o[j++]=y+e;o[j++]=255
 x.putImageData(im,0,0);const t=performance.now();
 $('s').textContent=w+' × '+h+(t0?' — '+((m-n)*1000/(t-t0)).toFixed(0)+' images/s':'');t0=t;n=m}
 catch(e){$('s').textContent='Programme arrêté.';await pause(1000)}}}
-const dire=()=>{$('ms').textContent=+$('pose').value?$('pose').value+' ms':'auto';$('exposition').disabled=+$('pose').value>0};
+const dire=()=>{$('vise').textContent=$('exposition').value;$('ms').textContent=+$('pose').value?$('pose').value+' ms':'auto';$('exposition').disabled=+$('pose').value>0};
 async function envoyer(){if(occupe)return;occupe=true;let k;
 while((k=Object.keys(attente)[0])){const v=attente[k];delete attente[k];try{await fetch('/reglage?nom='+k+'&v='+v)}catch(e){}await pause(80)}occupe=false}
 for(const k of noms)$(k).oninput=()=>{attente[k]=$(k).value;dire();envoyer()};

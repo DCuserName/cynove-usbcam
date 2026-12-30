@@ -87,7 +87,7 @@ cv2.imwrite("photo.png", cv2.cvtColor(pixels, cv2.COLOR_YUV2BGR_UYVY))
 
 | | Vraie caméra | Caméra simulée |
 |---|---|---|
-| Windows 11, 800 × 600 | oui, plus d'une heure sans arrêt | |
+| Windows 11, 800 × 600 | oui, plus d'une heure d'affilée, avec une reprise automatique | |
 | Linux Mint 27, 800 × 600 | oui | oui |
 | 1280 × 960 et 1600 × 1200 | non | oui |
 | `webcam.py` | non | en partie |
